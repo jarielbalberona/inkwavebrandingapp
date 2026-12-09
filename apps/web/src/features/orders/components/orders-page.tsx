@@ -411,8 +411,7 @@ export function OrdersPage() {
                                     disabled={
                                       !order.items.some(
                                         (item) =>
-                                          item.item_type !== "non_stock_item" &&
-                                          item.item_type !== "custom_charge",
+                                          item.item_type !== "non_stock_item",
                                       )
                                     }
                                   >

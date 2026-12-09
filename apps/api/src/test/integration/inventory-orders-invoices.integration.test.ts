@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import { describe, expect, it } from "vitest"
 
 import * as schema from "../../db/schema/index.js"
@@ -1861,6 +1861,12 @@ describe("inventory, order, and invoice integration", () => {
       "cup"
     )
 
+    await payOrderInvoiceInFull(
+      api,
+      adminCookie,
+      createOrderResponse.body.order.id
+    )
+
     await postProgressEvent(api, adminCookie, cupLineItem.id, "printed", 2)
     await postProgressEvent(api, adminCookie, cupLineItem.id, "qa_passed", 2)
     await postProgressEvent(api, adminCookie, cupLineItem.id, "packed", 2)
@@ -1880,7 +1886,52 @@ describe("inventory, order, and invoice integration", () => {
     )
 
     expect(releasedResponse.status).toBe(201)
-    expect(releasedResponse.body.order_status).toBe("completed")
+    expect(releasedResponse.body.order_status).toBe("partial_released")
+
+    const customChargeLineItem = findOrderItem(
+      createOrderResponse.body.order.items,
+      "custom_charge"
+    )
+
+    for (const stage of [
+      "printed",
+      "qa_passed",
+      "packed",
+      "ready_for_release",
+    ] as const) {
+      const stageResponse = await postProgressEvent(
+        api,
+        adminCookie,
+        customChargeLineItem.id,
+        stage,
+        1
+      )
+
+      expect(stageResponse.status).toBe(201)
+    }
+
+    const customChargeReleasedResponse = await postProgressEvent(
+      api,
+      adminCookie,
+      customChargeLineItem.id,
+      "released",
+      1
+    )
+
+    expect(customChargeReleasedResponse.status).toBe(201)
+    expect(customChargeReleasedResponse.body.order_status).toBe("completed")
+
+    expect(
+      await db.query.inventoryMovements.findMany({
+        where: and(
+          eq(
+            schema.inventoryMovements.orderId,
+            createOrderResponse.body.order.id
+          ),
+          eq(schema.inventoryMovements.orderItemId, customChargeLineItem.id)
+        ),
+      })
+    ).toHaveLength(0)
 
     const cupUsageResponse = await api
       .get("/reports/cup-usage")
@@ -1921,7 +1972,7 @@ describe("inventory, order, and invoice integration", () => {
     })
   })
 
-  it("rejects fulfillment progress events for custom_charge line items", async () => {
+  it("keeps custom_charge-only orders pending and tracks them through fulfillment", async () => {
     const api = await getIntegrationRequest()
     const adminCookie = await getAdminSessionCookie()
     const customer = await seedCustomer()
@@ -1942,26 +1993,76 @@ describe("inventory, order, and invoice integration", () => {
       })
 
     expect(createOrderResponse.status).toBe(201)
-    expect(createOrderResponse.body.order.status).toBe("completed")
+    expect(createOrderResponse.body.order.status).toBe("pending")
 
     const customChargeLineItem = findOrderItem(
       createOrderResponse.body.order.items,
       "custom_charge"
     )
 
-    const progressResponse = await api
-      .post(`/order-line-items/${customChargeLineItem.id}/progress-events`)
-      .set("Cookie", adminCookie)
-      .send({
-        stage: "printed",
-        quantity: 1,
-        event_date: new Date("2026-04-24T09:00:00.000Z").toISOString(),
-      })
-
-    expect(progressResponse.status).toBe(409)
-    expect(progressResponse.body.error).toBe(
-      "Non-stock and custom charge line items do not support fulfillment progress events"
+    const unpaidResponse = await postProgressEvent(
+      api,
+      adminCookie,
+      customChargeLineItem.id,
+      "printed",
+      1
     )
+
+    expect(unpaidResponse.status).not.toBe(201)
+
+    await payOrderInvoiceInFull(
+      api,
+      adminCookie,
+      createOrderResponse.body.order.id
+    )
+
+    const overrunResponse = await postProgressEvent(
+      api,
+      adminCookie,
+      customChargeLineItem.id,
+      "printed",
+      2
+    )
+
+    expect(overrunResponse.status).toBe(409)
+
+    const printedResponse = await postProgressEvent(
+      api,
+      adminCookie,
+      customChargeLineItem.id,
+      "printed",
+      1
+    )
+
+    expect(printedResponse.status).toBe(201)
+    expect(printedResponse.body.order_status).toBe("in_progress")
+
+    await postProgressEvent(
+      api,
+      adminCookie,
+      customChargeLineItem.id,
+      "qa_passed",
+      1
+    )
+    await postProgressEvent(api, adminCookie, customChargeLineItem.id, "packed", 1)
+    await postProgressEvent(
+      api,
+      adminCookie,
+      customChargeLineItem.id,
+      "ready_for_release",
+      1
+    )
+
+    const releasedResponse = await postProgressEvent(
+      api,
+      adminCookie,
+      customChargeLineItem.id,
+      "released",
+      1
+    )
+
+    expect(releasedResponse.status).toBe(201)
+    expect(releasedResponse.body.order_status).toBe("completed")
   })
 })
 
@@ -2038,6 +2139,29 @@ function findOrderItem(
   }
 
   return item
+}
+
+async function payOrderInvoiceInFull(
+  api: Awaited<ReturnType<typeof getIntegrationRequest>>,
+  adminCookie: string[],
+  orderId: string
+) {
+  const invoiceResponse = await api
+    .get(`/orders/${orderId}/invoice`)
+    .set("Cookie", adminCookie)
+
+  expect(invoiceResponse.status).toBe(200)
+
+  const paymentResponse = await api
+    .post(`/invoices/${invoiceResponse.body.invoice.id}/payments`)
+    .set("Cookie", adminCookie)
+    .send({
+      amount: invoiceResponse.body.invoice.total_amount,
+      payment_date: "2026-04-24T03:00:00.000Z",
+      note: "Integration payment before fulfillment",
+    })
+
+  expect(paymentResponse.status).toBe(201)
 }
 
 async function postProgressEvent(

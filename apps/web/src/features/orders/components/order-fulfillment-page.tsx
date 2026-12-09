@@ -63,7 +63,7 @@ import { ArrowLeftIcon, BoxIcon } from "lucide-react"
 type BundleFulfillmentPart = "cup" | "lid"
 
 type TrackedLineItem = Order["items"][number] & {
-  item_type: "cup" | "lid" | "paper_bowl" | "product_bundle"
+  item_type: "cup" | "lid" | "paper_bowl" | "product_bundle" | "custom_charge"
 }
 
 type FulfillmentRow = {
@@ -95,10 +95,7 @@ function buildFulfillmentRows(order: Order | null): FulfillmentRow[] {
   const rows: FulfillmentRow[] = []
 
   for (const raw of order.items) {
-    if (
-      raw.item_type === "non_stock_item" ||
-      raw.item_type === "custom_charge"
-    ) {
+    if (raw.item_type === "non_stock_item") {
       continue
     }
 
@@ -918,7 +915,11 @@ function showPrintedQaColumns(
   itemType: Order["items"][number]["item_type"],
   row: FulfillmentRow | null
 ): boolean {
-  if (itemType === "cup" || itemType === "paper_bowl") {
+  if (
+    itemType === "cup" ||
+    itemType === "paper_bowl" ||
+    itemType === "custom_charge"
+  ) {
     return true
   }
   if (itemType === "product_bundle") {
@@ -1053,7 +1054,7 @@ function maxQuantityForStage(
   totals: ProgressTotals,
   stageRules: ProgressStageRuleSet
 ): number {
-  if (itemType === "non_stock_item" || itemType === "custom_charge") {
+  if (itemType === "non_stock_item") {
     return 0
   }
 
@@ -1075,7 +1076,7 @@ function maxQuantityForStage(
 
   switch (stage) {
     case "printed":
-      return itemType === "product_bundle"
+      return itemType === "product_bundle" || itemType === "custom_charge"
         ? Math.max(orderedQuantity - totals.total_printed, 0)
         : Number.MAX_SAFE_INTEGER
     case "qa_passed":
@@ -1127,7 +1128,9 @@ function describeStageBalance(
 
   switch (stage) {
     case "printed":
-      return "Printed supports overrun. Record the actual printed quantity."
+      return itemType === "custom_charge"
+        ? `Up to ${maxQuantity.toLocaleString()} more can be marked printed for this line.`
+        : "Printed supports overrun. Record the actual printed quantity."
     case "qa_passed":
       return `Available from printed: ${maxQuantity.toLocaleString()}.`
     case "packed":
@@ -1169,6 +1172,9 @@ function buildProgressQuantityError(
     case "packed":
       return `Packed quantity cannot exceed the current QA-passed balance of ${maxQuantity}.`
     case "printed":
+      if (itemType === "custom_charge") {
+        return `Printed quantity cannot exceed ${maxQuantity} (remaining on this line).`
+      }
       return itemType === "cup" ||
         itemType === "paper_bowl" ||
         itemType === "product_bundle"

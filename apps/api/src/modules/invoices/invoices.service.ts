@@ -292,11 +292,18 @@ async function activateQuoteOrder(input: {
       { useExistingTransaction: true }
     )
 
-    await input.ordersRepository.updateOrderStatus(input.order.id, "pending")
-    return
   }
 
-  await input.ordersRepository.updateOrderStatus(input.order.id, "completed")
+  // Custom charge lines carry no stock but still go through fulfillment, so
+  // only orders made up entirely of non-stock items complete on payment.
+  const hasFulfillableItems = input.order.items.some(
+    (item) => item.itemType !== "non_stock_item"
+  )
+
+  await input.ordersRepository.updateOrderStatus(
+    input.order.id,
+    hasFulfillableItems ? "pending" : "completed"
+  )
 }
 
 function buildReservationRequestsForOrder(order: OrderWithRelations) {

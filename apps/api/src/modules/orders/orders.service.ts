@@ -372,7 +372,12 @@ type UpdateOrderLineItemInput = NonNullable<
 >[number]
 
 type OrderInventoryItemType = "cup" | "lid" | "paper_bowl"
-type OrderTrackedLineItemType = "cup" | "lid" | "paper_bowl" | "product_bundle"
+type OrderTrackedLineItemType =
+  | "cup"
+  | "lid"
+  | "paper_bowl"
+  | "product_bundle"
+  | "custom_charge"
 type OrderProgressComponentItemType = "cup" | "lid"
 
 interface InventoryComponentReservation {
@@ -1143,9 +1148,13 @@ export class OrdersService {
             { useExistingTransaction: true }
           )
 
+        }
+
+        if (order.items.some((item) => isTrackedOrderItemType(item.itemType))) {
           return toOrderDto(order, user)
         }
 
+        // Orders with only non-stock items have nothing to fulfill.
         await ordersRepository.updateOrderStatus(order.id, "completed")
 
         const completedOrder = await ordersRepository.findByIdWithRelations(
@@ -1175,12 +1184,9 @@ export class OrdersService {
       throw new OrderLineItemNotFoundError()
     }
 
-    if (
-      orderItem.itemType === "non_stock_item" ||
-      orderItem.itemType === "custom_charge"
-    ) {
+    if (orderItem.itemType === "non_stock_item") {
       throw new OrderProgressValidationError(
-        "Non-stock and custom charge line items do not support fulfillment progress events"
+        "Non-stock line items do not support fulfillment progress events"
       )
     }
 
@@ -1226,12 +1232,9 @@ export class OrdersService {
           throw new OrderLineItemNotFoundError()
         }
 
-        if (
-          orderItem.itemType === "non_stock_item" ||
-          orderItem.itemType === "custom_charge"
-        ) {
+        if (orderItem.itemType === "non_stock_item") {
           throw new OrderProgressValidationError(
-            "Non-stock and custom charge line items do not support fulfillment progress events"
+            "Non-stock line items do not support fulfillment progress events"
           )
         }
 
@@ -2410,7 +2413,8 @@ function getExistingTrackedItemProgress(
   const minimumAllowedQuantity =
     item.itemType === "cup" ||
     item.itemType === "paper_bowl" ||
-    item.itemType === "product_bundle"
+    item.itemType === "product_bundle" ||
+    item.itemType === "custom_charge"
       ? Math.max(
           totals.total_printed,
           totals.total_qa_passed,
@@ -2716,7 +2720,10 @@ type OrderItemWithRelationsForProgress = NonNullable<
 function getCancellationReleaseComponents(
   item: OrderItemWithProgressEvents
 ): InventoryComponentReservation[] {
-  if (!isTrackedOrderItemType(item.itemType)) {
+  if (
+    !isTrackedOrderItemType(item.itemType) ||
+    item.itemType === "custom_charge"
+  ) {
     return []
   }
 
@@ -2835,7 +2842,8 @@ function isTrackedOrderItemType(
     itemType === "cup" ||
     itemType === "lid" ||
     itemType === "paper_bowl" ||
-    itemType === "product_bundle"
+    itemType === "product_bundle" ||
+    itemType === "custom_charge"
   )
 }
 
@@ -2971,13 +2979,16 @@ export function validateProgressTotals(
     )
   }
 
-  if (itemType === "product_bundle") {
+  if (itemType === "product_bundle" || itemType === "custom_charge") {
+    const lineLabel =
+      itemType === "product_bundle" ? "bundle line" : "custom charge line"
+
     for (const stage of cupProgressStages) {
       const total = totalForStage(totals, stage)
 
       if (total > orderedQuantity) {
         throw new OrderProgressValidationError(
-          `${stage} total cannot exceed the bundle line ordered quantity`
+          `${stage} total cannot exceed the ${lineLabel} ordered quantity`
         )
       }
     }
@@ -3045,6 +3056,7 @@ function deriveLineItemStatus(
   if (
     itemType === "cup" ||
     itemType === "paper_bowl" ||
+    itemType === "custom_charge" ||
     componentItemType === "cup"
   ) {
     if (totals.total_released > 0) {
